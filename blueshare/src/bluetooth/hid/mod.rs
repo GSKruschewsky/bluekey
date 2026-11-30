@@ -1,6 +1,8 @@
 pub(super) mod characteristics;
 pub(super) mod definitions;
 
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
 use bluer::gatt::local::{CharacteristicNotifier, CharacteristicNotifyFun};
 use log::{info, warn};
 use tokio::sync::mpsc;
@@ -70,7 +72,7 @@ impl Notifiers {
             },
             None => {
                 if !self.reported_missing {
-                    warn!("No host is subscribed to {} {:?} notifications, input is dropped until one subscribes(re-pair the device if this persists)", self.name, protocol);
+                    warn!("No host is subscribed to {} {:?} notifications, input is dropped until one subscribes. A phone that just reconnected is made to subscribe again within about half a minute; if it never does, turn Input device off and on in its Bluetooth settings for this PC", self.name, protocol);
                     self.reported_missing = true;
                 }
                 return
@@ -94,12 +96,36 @@ impl NotifyInbox {
     }
 }
 
+// How many notification sessions BlueZ has open on one input's(keyboard or mouse) characteristics, which is whether
+// a host is subscribed to it. bluetooth::service reads it to spot a phone that reconnected without subscribing again.
+#[derive(Clone, Default)]
+pub(super) struct Subscriptions(Arc<AtomicUsize>);
+impl Subscriptions {
+    pub(super) fn any(&self) -> bool {
+        self.0.load(Ordering::Relaxed) > 0
+    }
+
+    // Counts a session until it ends: the host unsubscribes(StopNotify), BlueZ starts another one in its place,
+    // or the characteristic is unregistered
+    fn track(&self, notifier: &CharacteristicNotifier) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        let (count, stopped) = (self.0.clone(), notifier.stopped());
+        tokio::spawn(async move {
+            stopped.await;
+            count.fetch_sub(1, Ordering::Relaxed);
+        });
+    }
+}
+
 // The notify function for a characteristic, and the inbox its sessions arrive in. The function returns
-// immediately, since BlueZ waits for it before answering the host's subscription.
-pub(super) fn notify_channel() -> (CharacteristicNotifyFun, NotifyInbox) {
+// immediately, since BlueZ waits for it before answering the host's subscription. Sessions are counted in
+// `subscriptions`, which an input shares between its boot and report characteristics.
+pub(super) fn notify_channel(subscriptions: &Subscriptions) -> (CharacteristicNotifyFun, NotifyInbox) {
     let (tx, rx) = mpsc::unbounded_channel();
     let forward = tx.clone();
+    let subscriptions = subscriptions.clone();
     let fun: CharacteristicNotifyFun = Box::new(move |notifier| {
+        subscriptions.track(&notifier);
         let _ = forward.send(notifier);
         Box::pin(async {})
     });

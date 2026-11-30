@@ -51,38 +51,61 @@ This:
 ### 3. Pair the phone over Bluetooth LE
 
 This is the only fiddly part. The phone has to pair with the PC over *Bluetooth LE*, which is what keyboards like this
-use. Most PCs also speak *classic* Bluetooth, and Android prefers classic when both are on, which gives a pairing
-with no keyboard or mouse in it. So turn classic Bluetooth off just while pairing:
+use. Pairing from the phone's own Bluetooth scan does that, as long as the PC isn't visible over *classic* Bluetooth
+at the same time: Android prefers classic when it can, which gives a pairing with no keyboard or mouse in it. So
+**keep GNOME's Bluetooth settings closed while pairing**: while they're open, the PC is visible to classic scans.
+
+If the phone was paired with this PC before, unpair it on the phone, and on the PC:
 
 ```bash
-# If the phone was paired with this PC before, unpair it on the phone too, then:
 bluetoothctl devices Paired                 # find the phone's address
 bluetoothctl remove <PHONE-ADDRESS>         # only if it's listed
+```
 
-# Classic Bluetooth off for a moment (this briefly disconnects headphones etc.)
-sudo btmgmt power off && sudo btmgmt bredr off && sudo btmgmt power on
-sudo btmgmt bondable on
-bluetoothctl pairable on
+Something on the PC has to answer the pairing request. With GNOME's Bluetooth settings closed nothing does, so start
+`bluetoothctl` and leave it open while you pair:
+
+```text
+$ bluetoothctl
+[bluetooth]# default-agent
+[bluetooth]# pairable on
 ```
 
 On the phone: **Settings → Connections → Bluetooth**, scan, and tap your PC. It shows up under the PC's Bluetooth name,
-with a keyboard icon. If either side asks to confirm a code, confirm it on both.
+with a keyboard icon. When `bluetoothctl` asks `Confirm passkey 123456 (yes/no)`, check that the phone shows the same
+code, answer `yes`, and accept on the phone. If it then asks to authorize services (the phone's calls and audio),
+`yes` lets the phone use the PC as a speaker, `no` doesn't; the keyboard works either way. Then, still in
+`bluetoothctl`:
 
-Then put classic Bluetooth back, and restart Bluetooth once so the phone is listed under its permanent address
-(right after pairing it can show up under a temporary random one):
+```text
+[bluetooth]# pairable off
+[bluetooth]# quit
+```
+
+Restart Bluetooth once, so the phone is listed under its permanent address (right after pairing it shows up under a
+temporary random one, and bluekeyd goes by the address BlueZ gives it):
 
 ```bash
-sudo btmgmt power off && sudo btmgmt bredr on && sudo btmgmt power on
-bluetoothctl pairable off
 sudo systemctl restart bluetooth && sudo systemctl restart bluekeyd
 ```
 
-Wait a few seconds for the phone to reconnect, then:
+Give the phone about a minute to reconnect and set the keyboard up again (bluekeyd makes it if it doesn't by itself,
+see "Nothing happens on the phone" under Troubleshooting), then:
 
 ```bash
 bluekey list --long                          # your phone, with "Keyboard, Mouse"
 bluetoothctl trust <PHONE-ADDRESS>
 bluetoothctl info <PHONE-ADDRESS> | grep Connected   # Connected: yes
+```
+
+**If the phone never shows up in `bluekey list`**, it paired over classic Bluetooth. Unpair it on both sides and pair
+again as above, with classic Bluetooth off on the PC just while pairing, so the phone can only use LE (this briefly
+disconnects headphones and the like):
+
+```bash
+sudo btmgmt power off && sudo btmgmt bredr off && sudo btmgmt power on
+# ...pair as above, then put classic Bluetooth back:
+sudo btmgmt power off && sudo btmgmt bredr on && sudo btmgmt power on
 ```
 
 ### 4. Phone settings
@@ -151,11 +174,26 @@ journalctl --user -b | grep "Failed to grab accelerator"
 
 - `systemctl status bluekeyd`: it has to be running
 - `bluetoothctl info <PHONE-ADDRESS> | grep Connected`: if it's `no`, turn Bluetooth off and on on the phone
-- check **Input device** is still on in the phone's settings for this PC
+- check **Input device** is still on in the phone's settings for this PC. A Samsung phone turns it off by itself when
+  the link to the PC drops in some cases: turn it back on, and tap the PC to connect.
+- the PC isn't in the phone's paired devices any more: the pairing is gone on the phone, pair again (step 3)
+- the phone can't find the PC at all, not even in its scan: `bluetoothctl power off && bluetoothctl power on` makes
+  bluekeyd advertise again.
 
 **Nothing happens on the phone even though it's connected.** Check the config's `PHONE` matches `bluekey list`, and
-look for errors: `journalctl -u bluekeyd -b`. If the phone was paired with an older bluekey (or over classic
-Bluetooth), unpair on both sides and pair again (step 3).
+look at `journalctl -u bluekeyd -b`: when the phone sets the keyboard up it says "read the report map" and "Host
+subscribed", and when it's sent input nobody subscribed to, "No host is subscribed". BlueZ forgets the phone's
+subscription when it restarts, so after every reboot, and the phone often reconnects without subscribing again: it
+looks connected, but gets nothing. bluekeyd notices when a paired device has been connected for 20 seconds with no
+host subscribed, and changes its GATT database (it registers a small extra service, "Changing the GATT database" in
+the journal), which makes the phone set the keyboard up again. So right after a reboot, give the phone half a minute
+or so. If it still gets nothing, turn **Input device** off and on in the phone's settings for the PC, which makes it
+set the keyboard up from scratch. If the phone was paired with an older bluekey (or over classic Bluetooth), unpair
+on both sides and pair again (step 3).
+
+**Pairing fails** ("couldn't pair" on the phone). Something on the PC has to confirm the pairing: keep `bluetoothctl`
+open with `default-agent`, as in step 3 (otherwise `journalctl -u bluetooth` says "No agent available"), and check
+`bluetoothctl show` says `Pairable: yes`.
 
 **Keys feel stuck on the PC or the phone.** Press and release the stuck key (Super, usually). If the keyboard stays
 grabbed after something crashed: `sudo systemctl restart bluekeyd` releases everything.
@@ -169,7 +207,7 @@ grabbed after something crashed: `sudo systemctl restart bluekeyd` releases ever
 - bluekeyd runs as the unprivileged `bluekey` user, but it can read every keyboard and mouse, and send them to a
   paired device. That's why the D-Bus policy lets only your user give it commands.
 - Don't leave debug logging on (`RUST_LOG=debug` in the service): it writes every key report, so everything you type
-  on the phone, to the system journal.
+  on the phone, to the system journal. The default level logs devices, bridges and errors, never key presses.
 - Only make the PC pairable (`bluetoothctl pairable on`) while you're pairing.
 
 ## Uninstall
