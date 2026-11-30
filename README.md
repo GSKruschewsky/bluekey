@@ -18,6 +18,12 @@
 >   under its permanent address. The advertisement carries the PC's name, since phones hide nameless LE devices.
 > - **Comes back after power cycles.** Advertising is registered again whenever the adapter powers on (suspend,
 >   toggling Bluetooth), so a bonded phone always has something to reconnect to.
+> - **Input survives reboots.** BlueZ keeps a phone's subscription to keyboard and mouse input in memory only, and a
+>   bonded phone that reconnects after a reboot (or a Bluetooth restart) often doesn't subscribe again, so it looked
+>   connected but got nothing. When a paired device has been connected for 20 seconds with no host subscribed,
+>   bluekeyd now changes its GATT database by registering a small extra service. The phone notices and sets the
+>   keyboard up again, subscribing in the process. The HID service itself is never re-registered: a phone hung up when
+>   it was.
 > - **Starts at boot.** bluekeyd waits for the Bluetooth adapter instead of crashing when it starts before the
 >   adapter's firmware has loaded, and logs what it does to the journal (`journalctl -u bluekeyd`), never key presses.
 > - **Smoother pointer.** Mouse reports with no movement are no longer sent 33 times a second.

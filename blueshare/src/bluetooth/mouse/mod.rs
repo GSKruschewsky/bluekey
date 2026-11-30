@@ -11,7 +11,7 @@ use crate::bluetooth::{DeviceMap, Register, ReturnEventListener};
 
 use super::{Target, ServerError, Never};
 
-use super::hid::{self, Notifiers, NotifyInbox, Protocol};
+use super::hid::{self, Notifiers, NotifyInbox, Protocol, Subscriptions};
 use super::hid::characteristics::callback;
 
 
@@ -81,7 +81,9 @@ pub struct Mouse {
     handle: tokio::task::JoinHandle<Result<Never, ServerError>>,
     pub(super) state: Weak<RwLock<MouseServer>>,
     // Mouse specific GATT characteristics, taken once by bluetooth::service::serve
-    characteristics: std::sync::Mutex<Option<Vec<Characteristic>>>
+    characteristics: std::sync::Mutex<Option<Vec<Characteristic>>>,
+    // Whether a host is subscribed to mouse input
+    pub(super) subscriptions: Subscriptions
 }
 
 impl Mouse {
@@ -93,8 +95,9 @@ impl Mouse {
         let state = Arc::new(RwLock::new(DeviceMap::new(return_sender.clone())));
 
         // The mouse's characteristics are served as part of the single, shared HID service(see bluetooth::service)
-        let (boot_input_handle, boot_input_control) = hid::notify_channel();
-        let (report_input_handle, report_input_control) = hid::notify_channel();
+        let subscriptions = Subscriptions::default();
+        let (boot_input_handle, boot_input_control) = hid::notify_channel(&subscriptions);
+        let (report_input_handle, report_input_control) = hid::notify_channel(&subscriptions);
         let characteristics = mouse_characteristics(state.clone(), boot_input_handle, report_input_handle);
 
         let handle = tokio::spawn(mouse_server(mouse_receiver, adapter, state.clone(), boot_input_control, report_input_control).inspect(|error| {
@@ -107,7 +110,8 @@ impl Mouse {
             returns_sender: return_sender,
             state: Arc::downgrade(&state),
             handle,
-            characteristics: std::sync::Mutex::new(Some(characteristics))
+            characteristics: std::sync::Mutex::new(Some(characteristics)),
+            subscriptions
         }
     }
 

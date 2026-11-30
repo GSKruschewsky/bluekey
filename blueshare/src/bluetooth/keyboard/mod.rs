@@ -7,7 +7,7 @@ use crate::bluetooth::{DeviceMap, Register, ReturnEventListener};
 
 use super::{Target, ServerError, Never};
 
-use super::hid::{self, Notifiers, NotifyInbox, Protocol};
+use super::hid::{self, Notifiers, NotifyInbox, Protocol, Subscriptions};
 use super::hid::characteristics::callback;
 
 use bluer::{AdapterEvent, Address};
@@ -57,7 +57,9 @@ pub struct Keyboard {
     pub(super) state: Weak<RwLock<DeviceMap<KeyboardState, KeyboardReturnEvent>>>,
     handle: JoinHandle<Result<Never, ServerError >>,
     // Keyboard specific GATT characteristics, taken once by bluetooth::service::serve
-    characteristics: std::sync::Mutex<Option<Vec<Characteristic>>>
+    characteristics: std::sync::Mutex<Option<Vec<Characteristic>>>,
+    // Whether a host is subscribed to keyboard input
+    pub(super) subscriptions: Subscriptions
 }
 impl Keyboard {
     pub fn new(adapter: Arc<Adapter>) -> Keyboard {
@@ -68,8 +70,9 @@ impl Keyboard {
         let server_state = Arc::new(RwLock::new(DeviceMap::new(return_sender.clone())));
 
         // The keyboard's characteristics are served as part of the single, shared HID service(see bluetooth::service)
-        let (boot_input_handle, boot_input_control) = hid::notify_channel();
-        let (report_input_handle, report_input_control) = hid::notify_channel();
+        let subscriptions = Subscriptions::default();
+        let (boot_input_handle, boot_input_control) = hid::notify_channel(&subscriptions);
+        let (report_input_handle, report_input_control) = hid::notify_channel(&subscriptions);
         let characteristics = keyboard_characteristics(server_state.clone(), return_sender.clone(), boot_input_handle, report_input_handle);
 
         let handle = tokio::spawn(keyboard_server(keyboard_receiver, adapter, server_state.clone(), boot_input_control, report_input_control).inspect(|error| {
@@ -82,7 +85,8 @@ impl Keyboard {
             returns_sender: return_sender,
             state: Arc::downgrade(&server_state),
             handle,
-            characteristics: std::sync::Mutex::new(Some(characteristics))
+            characteristics: std::sync::Mutex::new(Some(characteristics)),
+            subscriptions
         }
     }
 

@@ -74,17 +74,13 @@ $ bluetoothctl
 On the phone: **Settings → Connections → Bluetooth**, scan, and tap your PC. It shows up under the PC's Bluetooth name,
 with a keyboard icon. When `bluetoothctl` asks `Confirm passkey 123456 (yes/no)`, check that the phone shows the same
 code, answer `yes`, and accept on the phone. If it then asks to authorize services (the phone's calls and audio),
-either answer is fine: they get turned off next. Then, still in `bluetoothctl`:
+`yes` lets the phone use the PC as a speaker, `no` doesn't; the keyboard works either way. Then, still in
+`bluetoothctl`:
 
 ```text
 [bluetooth]# pairable off
 [bluetooth]# quit
 ```
-
-On the phone, tap the gear next to your PC: turn **Calls** and **Audio** off, and keep **Input device** on. The pairing
-also lets the phone use the PC as a speaker and headset, and with those on, a Galaxy S22+ came back from a Bluetooth
-restart (as after a reboot) without setting the keyboard up again, so nothing it was sent arrived. With only
-**Input device** on, it set the keyboard up again when it reconnected.
 
 Restart Bluetooth once, so the phone is listed under its permanent address (right after pairing it shows up under a
 temporary random one, and bluekeyd goes by the address BlueZ gives it):
@@ -93,7 +89,8 @@ temporary random one, and bluekeyd goes by the address BlueZ gives it):
 sudo systemctl restart bluetooth && sudo systemctl restart bluekeyd
 ```
 
-Give the phone a few seconds to reconnect and set the keyboard up again, then:
+Give the phone about a minute to reconnect and set the keyboard up again (bluekeyd makes it if it doesn't by itself,
+see "Nothing happens on the phone" under Troubleshooting), then:
 
 ```bash
 bluekey list --long                          # your phone, with "Keyboard, Mouse"
@@ -113,8 +110,7 @@ sudo btmgmt power off && sudo btmgmt bredr on && sudo btmgmt power on
 
 ### 4. Phone settings
 
-- In the Bluetooth settings, tap the gear next to your PC and keep **Input device** on, with **Calls** and **Audio**
-  off (see step 3).
+- In the Bluetooth settings, tap the gear next to your PC and keep **Input device** on.
 - Keep the phone's own keyboard working: since a keyboard is now always connected, Android hides the on-screen
   keyboard unless you tell it not to.
   - Samsung: **Settings → General management → Physical keyboard → Show on-screen keyboard**
@@ -186,11 +182,14 @@ journalctl --user -b | grep "Failed to grab accelerator"
 
 **Nothing happens on the phone even though it's connected.** Check the config's `PHONE` matches `bluekey list`, and
 look at `journalctl -u bluekeyd -b`: when the phone sets the keyboard up it says "read the report map" and "Host
-subscribed". BlueZ forgets the phone's subscription when it restarts (so after every reboot), and a phone that
-reconnects without subscribing again gets nothing. Keep **Calls** and **Audio** off for the PC on the phone (step 3):
-then it sets the keyboard up again when it reconnects. If it still doesn't, turn **Input device** off and on in the
-phone's settings for the PC, which makes it set the keyboard up from scratch. If the phone was paired with an older
-bluekey (or over classic Bluetooth), unpair on both sides and pair again (step 3).
+subscribed", and when it's sent input nobody subscribed to, "No host is subscribed". BlueZ forgets the phone's
+subscription when it restarts, so after every reboot, and the phone often reconnects without subscribing again: it
+looks connected, but gets nothing. bluekeyd notices when a paired device has been connected for 20 seconds with no
+host subscribed, and changes its GATT database (it registers a small extra service, "Changing the GATT database" in
+the journal), which makes the phone set the keyboard up again. So right after a reboot, give the phone half a minute
+or so. If it still gets nothing, turn **Input device** off and on in the phone's settings for the PC, which makes it
+set the keyboard up from scratch. If the phone was paired with an older bluekey (or over classic Bluetooth), unpair
+on both sides and pair again (step 3).
 
 **Pairing fails** ("couldn't pair" on the phone). Something on the PC has to confirm the pairing: keep `bluetoothctl`
 open with `default-agent`, as in step 3 (otherwise `journalctl -u bluetooth` says "No agent available"), and check
