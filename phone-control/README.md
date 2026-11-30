@@ -88,7 +88,7 @@ temporary random one, and bluekeyd goes by the address BlueZ gives it):
 sudo systemctl restart bluetooth && sudo systemctl restart bluekeyd
 ```
 
-Give the phone about 15 seconds to reconnect and set the keyboard up again, then:
+Give the phone about a minute to reconnect and set the keyboard up again, then:
 
 ```bash
 bluekey list --long                          # your phone, with "Keyboard, Mouse"
@@ -179,9 +179,9 @@ journalctl --user -b | grep "Failed to grab accelerator"
 
 **Nothing happens on the phone even though it's connected.** Check the config's `PHONE` matches `bluekey list`, and
 look at `journalctl -u bluekeyd -b`. After a reboot or a Bluetooth restart, the phone reconnects without subscribing to
-the keyboard and mouse again. bluekeyd notices and makes it set them up again within about 15 seconds of connecting
-(the journal says "Registering the HID service again"); `sudo systemctl restart bluekeyd` while the phone is
-connected does the same by hand. If the phone was paired with an older bluekey (or over classic Bluetooth), unpair on
+the keyboard and mouse again. bluekeyd notices and makes it set them up again about half a minute after it connects
+(the journal says "Registering the service again"); `sudo systemctl restart bluekeyd` while the phone is connected
+does the same by hand. If the phone was paired with an older bluekey (or over classic Bluetooth), unpair on
 both sides and pair again (step 3).
 
 **Pairing fails** ("couldn't pair" on the phone). Something on the PC has to confirm the pairing: keep `bluetoothctl`

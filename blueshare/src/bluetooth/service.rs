@@ -34,10 +34,17 @@ use super::{
 const APPEARANCE: u16 = 0x03C1;
 // How often the advertisement is registered again while no host is subscribed to input(see keep_advertising)
 const IDLE_READVERTISE: Duration = Duration::from_secs(60);
-// How long a bonded device that connected gets to subscribe to input by itself(see keep_serving)
-const SUBSCRIBE_GRACE: Duration = Duration::from_secs(6);
-// How long the HID service stays unregistered when it's registered again, so connected hosts see it go away
-const REREGISTER_GAP: Duration = Duration::from_secs(2);
+// How long after a bonded device connects(or a host first uses the service) it's checked for a subscription(see
+// keep_serving). The host has to be done setting up its reconnection by then: registering the service again 6
+// seconds after a Galaxy S22+ reconnected made it drop the link(connection timeout) every time, while doing it on a
+// connection that had been up for minutes worked.
+const SUBSCRIBE_GRACE: Duration = Duration::from_secs(30);
+// How long the HID service stays unregistered when it's registered again. Restarting bluekeyd, which made the phone
+// subscribe again, leaves it unregistered for about this long.
+const REREGISTER_GAP: Duration = Duration::from_millis(500);
+// The service is registered again for the same device at most this often, so a host that reacts badly to it isn't
+// put through it over and over
+const REREGISTER_PER_DEVICE: Duration = Duration::from_secs(10 * 60);
 
 // Keeps the HID service and its advertisement registered for as long as it's alive
 pub struct HidService {
@@ -173,7 +180,7 @@ impl HidGatt {
                     Ok(vec![protocol.unwrap_or(Protocol::Report).into()])
                 }),
                 callback!(|value, request| keyboard_state, mouse_state {
-                    debug!("Write protocol by {} with {:?}", request.device_address, value);
+                    info!("{} set the protocol mode to {:?}", request.device_address, value);
                     let protocol = match value.first() {
                         Some(0) => Protocol::Boot,
                         Some(1) => Protocol::Report,
@@ -205,7 +212,7 @@ impl HidGatt {
             // A host reading the report map is setting this up as its keyboard and mouse, so register it with both(this
             // is what makes it show up as "Keyboard, Mouse" in `bluekey list`, notification sessions carry no address)
             hid::characteristics::report_map(callback!(|request| keyboard_state, mouse_state {
-                debug!("Report map read by {}", request.device_address);
+                info!("{} read the report map(setting up the keyboard and mouse)", request.device_address);
                 if let Some(state) = keyboard_state.upgrade() {
                     state.write().await.acquire_device(request.device_address).await;
                 }
@@ -326,6 +333,8 @@ async fn keep_serving(adapter: Adapter, gatt: HidGatt, first: ApplicationHandle)
     let mut pending = PendingChecks { pending: HashMap::new(), next: 0, due };
     let mut watched = HashSet::new();
     let mut device_events = SelectAll::new();
+    // When the service was last registered again because of each device
+    let mut registered_again: HashMap<Address, Instant> = HashMap::new();
 
     for address in adapter.device_addresses().await.unwrap_or_default() {
         if let Some(events) = watch_device(&adapter, address).await {
@@ -366,10 +375,16 @@ async fn keep_serving(adapter: Adapter, gatt: HidGatt, first: ApplicationHandle)
                 // Only bonded devices: a host pairing for the first time subscribes by itself
                 DeviceEvent::PropertyChanged(DeviceProperty::Connected(true)) => {
                     if is_paired(&adapter, address).await {
+                        info!("{} connected", address);
                         pending.schedule(address);
                     }
                 },
-                DeviceEvent::PropertyChanged(DeviceProperty::Connected(false)) => pending.disconnected(address),
+                DeviceEvent::PropertyChanged(DeviceProperty::Connected(false)) => {
+                    if pending.pending.contains_key(&address) || registered_again.contains_key(&address) {
+                        info!("{} disconnected", address);
+                    }
+                    pending.disconnected(address);
+                },
                 _ => {}
             },
             // Never closed, `gatt` holds the senders
@@ -383,11 +398,20 @@ async fn keep_serving(adapter: Adapter, gatt: HidGatt, first: ApplicationHandle)
                 if !pending.take(address, check) || gatt.subscribed() {
                     continue
                 }
+                if let Some(last) = registered_again.get(&address) && last.elapsed() < REREGISTER_PER_DEVICE {
+                    warn!(
+                        "Still no host subscribed to keyboard or mouse input since {} connected, and the HID service was \
+                        registered again for it {} seconds ago. If it's a phone, `sudo systemctl restart bluekeyd` while \
+                        it's connected, or pair it again", address, last.elapsed().as_secs()
+                    );
+                    continue
+                }
                 info!(
                     "No host subscribed to keyboard or mouse input since {} connected or used the HID service. \
                     Registering the service again, so a host that reconnected after BlueZ restarted subscribes again",
                     address
                 );
+                registered_again.insert(address, Instant::now());
                 register_again(&adapter, &gatt, &mut application).await;
             }
         }
