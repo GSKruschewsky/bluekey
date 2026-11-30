@@ -2,6 +2,7 @@
 // All HID characteristics require encryption(security mode 1 level 2, as HOGP requires). The host has to pair
 // before using the service, so it subscribes to input reports under its permanent(identity) address, which BlueZ
 // keeps the subscription for across reconnections, instead of a temporary address that is forgotten on disconnect.
+// (Only while bluetoothd runs: see bluetooth::service::keep_serving for what happens after it restarts.)
 use bluer::gatt::local::{Characteristic, CharacteristicNotify, CharacteristicNotifyFun, CharacteristicNotifyMethod, CharacteristicRead, CharacteristicReadFun, CharacteristicWrite, CharacteristicWriteFun, CharacteristicWriteMethod, Descriptor, DescriptorRead};
 use log::debug;
 use super::definitions;

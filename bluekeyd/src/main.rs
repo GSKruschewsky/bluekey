@@ -2,7 +2,7 @@ use std::{
     collections::{
         HashMap, 
         hash_map::Entry
-    }, fmt::Pointer, ops::Deref, path::Path, str::FromStr, sync::Arc,
+    }, ops::Deref, path::Path, str::FromStr, sync::Arc, time::Duration,
 };
 
 use never_say_never::Never;
@@ -128,8 +128,8 @@ impl From<devices::DeviceTrackerError> for BluekeyError {
 impl std::fmt::Display for BluekeyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Cleaner(c) => c.fmt(f),
-            Self::DeviceTracker(d) => d.fmt(f)
+            Self::Cleaner(c) => write!(f, "{:?}", c),
+            Self::DeviceTracker(d) => write!(f, "{}", d)
         }
     }
 }
@@ -248,7 +248,6 @@ impl Bluekey {
                 Bus::System => zbus::connection::Builder::system(),
                 Bus::User   => zbus::connection::Builder::session()
             };
-            println!("????? {:?}", bus);
             bus?
                 .name("us.colbystuff.Bluekey")?
                 .serve_at("/us/colbystuff/Bluekey", bridges)?
@@ -381,21 +380,52 @@ enum Error {
     Connection(zbus::Error),
     Bluekey(BluekeyError),
     Argument(String),
+    Adapter(bluer::Error),
     Bluetooth(bluer::Error),
 }
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), ()> {
     dameon().await.map_err(|error| match error {
-        Error::Connection(error) => eprintln!("Error connecting to zbus: ${}", error),
-        Error::Bluekey(error) => eprintln!("Error in Bluekey: ${}", error),
-        Error::Argument(error) => eprintln!("${}", error),
-        Error::Bluetooth(error) => eprintln!("Error registering the Bluetooth HID service: ${}", error)
+        Error::Connection(error) => eprintln!("Error connecting to zbus: {}", error),
+        Error::Bluekey(error) => eprintln!("Error in Bluekey: {}", error),
+        Error::Argument(error) => eprintln!("{}", error),
+        Error::Adapter(error) => eprintln!("Can't reach the Bluetooth adapter: {}", error),
+        Error::Bluetooth(error) => eprintln!("Error registering the Bluetooth HID service: {}", error)
     })
 }
 
+// At boot bluekeyd can start before BlueZ lists the Bluetooth adapter(the controller is still loading its firmware).
+// Wait for it rather than fail: systemd would only try again 10 seconds later. systemd gives a D-Bus service 90
+// seconds to start, so give up well before that.
+async fn wait_for_adapter(session: &bluer::Session) -> Result<bluer::Adapter, bluer::Error> {
+    const WAIT: Duration = Duration::from_secs(60);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    let mut waiting = false;
+    loop {
+        match session.default_adapter().await {
+            Ok(adapter) => {
+                if waiting {
+                    info!("Bluetooth adapter {} is ready", adapter.name());
+                }
+                return Ok(adapter)
+            },
+            Err(error) if tokio::time::Instant::now() < deadline => {
+                if !waiting {
+                    info!("Waiting for a Bluetooth adapter({})", error);
+                    waiting = true;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            },
+            Err(error) => return Err(error)
+        }
+    }
+}
+
 async fn dameon() -> Result<(), Error> {
-    env_logger::init();
+    // Info by default, so the journal shows what bluekeyd does(it never logs key presses at this level).
+    // RUST_LOG still overrides it.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,bluekeyd=info,blueshare=info")).init();
 
     let mut args = std::env::args().skip(1);
     let bus = match args.next().as_deref() {
@@ -407,8 +437,8 @@ async fn dameon() -> Result<(), Error> {
         }
     };
 
-    let session = bluer::Session::new().await.unwrap();
-    let adapter = Arc::new(session.default_adapter().await.unwrap());
+    let session = bluer::Session::new().await.map_err(Error::Adapter)?;
+    let adapter = Arc::new(wait_for_adapter(&session).await.map_err(Error::Adapter)?);
 
     let keyboard = Arc::new(Keyboard::new(adapter.clone()));
     let mouse = Arc::new(Mouse::new(adapter.clone()));

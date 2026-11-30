@@ -11,7 +11,7 @@ use crate::bluetooth::{DeviceMap, Register, ReturnEventListener};
 
 use super::{Target, ServerError, Never};
 
-use super::hid::{self, Notifiers, NotifyInbox, Protocol};
+use super::hid::{self, Notifiers, NotifyInbox, NotifySource, Protocol, Subscriptions};
 use super::hid::characteristics::callback;
 
 
@@ -80,8 +80,7 @@ pub struct Mouse {
     pub(super) returns_sender: broadcast::Sender<MouseReturnEvent>,
     handle: tokio::task::JoinHandle<Result<Never, ServerError>>,
     pub(super) state: Weak<RwLock<MouseServer>>,
-    // Mouse specific GATT characteristics, taken once by bluetooth::service::serve
-    characteristics: std::sync::Mutex<Option<Vec<Characteristic>>>
+    gatt: MouseGatt
 }
 
 impl Mouse {
@@ -93,9 +92,10 @@ impl Mouse {
         let state = Arc::new(RwLock::new(DeviceMap::new(return_sender.clone())));
 
         // The mouse's characteristics are served as part of the single, shared HID service(see bluetooth::service)
-        let (boot_input_handle, boot_input_control) = hid::notify_channel();
-        let (report_input_handle, report_input_control) = hid::notify_channel();
-        let characteristics = mouse_characteristics(state.clone(), boot_input_handle, report_input_handle);
+        let subscriptions = Subscriptions::default();
+        let (boot_input, boot_input_control) = hid::notify_channel(&subscriptions);
+        let (report_input, report_input_control) = hid::notify_channel(&subscriptions);
+        let gatt = MouseGatt { state: state.clone(), boot_input, report_input, subscriptions };
 
         let handle = tokio::spawn(mouse_server(mouse_receiver, adapter, state.clone(), boot_input_control, report_input_control).inspect(|error| {
             warn!("{}", error.as_ref().unwrap_err())
@@ -107,13 +107,13 @@ impl Mouse {
             returns_sender: return_sender,
             state: Arc::downgrade(&state),
             handle,
-            characteristics: std::sync::Mutex::new(Some(characteristics))
+            gatt
         }
     }
 
-    // Hands the mouse's GATT characteristics to the shared HID service, can only be taken once
-    pub(super) fn take_characteristics(&self) -> Vec<Characteristic> {
-        self.characteristics.lock().unwrap().take().unwrap_or_default()
+    // What the shared HID service needs to serve the mouse
+    pub(super) fn gatt(&self) -> MouseGatt {
+        self.gatt.clone()
     }
 
     pub async fn press(&self, target: Target, button: Button) -> Result<(), MouseServerDied> {
@@ -233,6 +233,21 @@ const DEFAULT_STATE: IndividualMouse = IndividualMouse {
     protocol: Protocol::Report,
     buttons: 0
 };
+
+// Makes the mouse's characteristics of the shared HID service, fresh ones each time: bluetooth::service registers
+// the service again when a host has to be made to subscribe again, and BlueZ keeps the characteristics it's given.
+#[derive(Clone)]
+pub(super) struct MouseGatt {
+    state: Arc<RwLock<MouseServer>>,
+    boot_input: NotifySource,
+    report_input: NotifySource,
+    pub(super) subscriptions: Subscriptions
+}
+impl MouseGatt {
+    pub(super) fn characteristics(&self) -> Vec<Characteristic> {
+        mouse_characteristics(self.state.clone(), self.boot_input.notify_fun(), self.report_input.notify_fun())
+    }
+}
 
 // Mouse specific characteristics of the HID service. The shared ones(protocol mode, HID information,
 // control point and report map) are created by bluetooth::service, since there can only be one of each per service.
