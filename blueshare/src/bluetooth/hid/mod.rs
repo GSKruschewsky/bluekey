@@ -1,8 +1,6 @@
 pub(super) mod characteristics;
 pub(super) mod definitions;
 
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
-
 use bluer::gatt::local::{CharacteristicNotifier, CharacteristicNotifyFun};
 use log::{info, warn};
 use tokio::sync::mpsc;
@@ -39,8 +37,7 @@ impl Into<u8> for Protocol {
 // connected host and shuts it down whenever that host disconnects, and a bonded host(like Android) never
 // subscribes again on reconnection, so input silently stopped after any reconnect. With StartNotify, BlueZ
 // keeps a bonded host's subscription across disconnections and delivers every value update to it whenever
-// it's connected, so a reconnecting phone just keeps working. BlueZ only keeps it in memory though, so it's
-// gone after bluetoothd restarts(a reboot), see bluetooth::service::keep_serving for that.
+// it's connected, so a reconnecting phone just keeps working.
 pub(super) struct Notifiers {
     name: &'static str,
     boot: Option<CharacteristicNotifier>,
@@ -97,52 +94,14 @@ impl NotifyInbox {
     }
 }
 
-// How many notification sessions BlueZ has open on one input's(keyboard or mouse) characteristics, which is how
-// many of them a host is subscribed to. bluetooth::service reads it to spot a host that reconnected without
-// subscribing again.
-#[derive(Clone, Default)]
-pub(super) struct Subscriptions(Arc<AtomicUsize>);
-impl Subscriptions {
-    pub(super) fn any(&self) -> bool {
-        self.0.load(Ordering::Relaxed) > 0
-    }
-
-    // Counts a session until it ends: the host unsubscribes(StopNotify), BlueZ starts another one in its place,
-    // or the characteristic is unregistered
-    fn track(&self, notifier: &CharacteristicNotifier) {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        let (count, stopped) = (self.0.clone(), notifier.stopped());
-        tokio::spawn(async move {
-            stopped.await;
-            count.fetch_sub(1, Ordering::Relaxed);
-        });
-    }
-}
-
-// Where the notification sessions of one characteristic go. It makes the characteristic's notify function, as many
-// times as needed: bluetooth::service registers the HID service again(with new characteristics) when a host has to
-// be made to subscribe again.
-#[derive(Clone)]
-pub(super) struct NotifySource {
-    sessions: mpsc::UnboundedSender<CharacteristicNotifier>,
-    subscriptions: Subscriptions
-}
-impl NotifySource {
-    // Returns immediately, since BlueZ waits for it before answering the host's subscription
-    pub(super) fn notify_fun(&self) -> CharacteristicNotifyFun {
-        let source = self.clone();
-        Box::new(move |notifier| {
-            source.subscriptions.track(&notifier);
-            let _ = source.sessions.send(notifier);
-            Box::pin(async {})
-        })
-    }
-}
-
-// The source of a characteristic's notification sessions, and the inbox they arrive in. Sessions are counted in
-// `subscriptions`, which an input shares between its boot and report characteristics.
-pub(super) fn notify_channel(subscriptions: &Subscriptions) -> (NotifySource, NotifyInbox) {
+// The notify function for a characteristic, and the inbox its sessions arrive in. The function returns
+// immediately, since BlueZ waits for it before answering the host's subscription.
+pub(super) fn notify_channel() -> (CharacteristicNotifyFun, NotifyInbox) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let source = NotifySource { sessions: tx.clone(), subscriptions: subscriptions.clone() };
-    (source, NotifyInbox { rx, _keepalive: tx })
+    let forward = tx.clone();
+    let fun: CharacteristicNotifyFun = Box::new(move |notifier| {
+        let _ = forward.send(notifier);
+        Box::pin(async {})
+    });
+    (fun, NotifyInbox { rx, _keepalive: tx })
 }

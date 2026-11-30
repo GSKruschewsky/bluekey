@@ -17,13 +17,7 @@
 > - **Bonds properly.** HID characteristics require encryption, so the phone pairs before using them and reconnects
 >   under its permanent address. The advertisement carries the PC's name, since phones hide nameless LE devices.
 > - **Comes back after power cycles.** Advertising is registered again whenever the adapter powers on (suspend,
->   toggling Bluetooth), so a bonded phone always has something to reconnect to. It's also registered again every
->   minute while no phone is using it: after a reboot a phone has been seen not to find the PC until the
->   advertisement was registered again, while BlueZ reported it as active.
-> - **Input survives reboots.** BlueZ keeps a phone's subscription to keyboard and mouse input only in memory, and a
->   bonded phone doesn't subscribe again when it reconnects, so after a reboot (or a Bluetooth restart) it connected
->   but nothing typed or moved. When a paired device connects and no host subscribes, bluekeyd now registers the HID
->   service again, which makes the phone set it up again.
+>   toggling Bluetooth), so a bonded phone always has something to reconnect to.
 > - **Starts at boot.** bluekeyd waits for the Bluetooth adapter instead of crashing when it starts before the
 >   adapter's firmware has loaded, and logs what it does to the journal (`journalctl -u bluekeyd`), never key presses.
 > - **Smoother pointer.** Mouse reports with no movement are no longer sent 33 times a second.

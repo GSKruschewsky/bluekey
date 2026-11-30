@@ -7,7 +7,7 @@ use crate::bluetooth::{DeviceMap, Register, ReturnEventListener};
 
 use super::{Target, ServerError, Never};
 
-use super::hid::{self, Notifiers, NotifyInbox, NotifySource, Protocol, Subscriptions};
+use super::hid::{self, Notifiers, NotifyInbox, Protocol};
 use super::hid::characteristics::callback;
 
 use bluer::{AdapterEvent, Address};
@@ -56,7 +56,8 @@ pub struct Keyboard {
     pub(super) returns_sender: broadcast::Sender<KeyboardReturnEvent>,
     pub(super) state: Weak<RwLock<DeviceMap<KeyboardState, KeyboardReturnEvent>>>,
     handle: JoinHandle<Result<Never, ServerError >>,
-    gatt: KeyboardGatt
+    // Keyboard specific GATT characteristics, taken once by bluetooth::service::serve
+    characteristics: std::sync::Mutex<Option<Vec<Characteristic>>>
 }
 impl Keyboard {
     pub fn new(adapter: Arc<Adapter>) -> Keyboard {
@@ -67,16 +68,9 @@ impl Keyboard {
         let server_state = Arc::new(RwLock::new(DeviceMap::new(return_sender.clone())));
 
         // The keyboard's characteristics are served as part of the single, shared HID service(see bluetooth::service)
-        let subscriptions = Subscriptions::default();
-        let (boot_input, boot_input_control) = hid::notify_channel(&subscriptions);
-        let (report_input, report_input_control) = hid::notify_channel(&subscriptions);
-        let gatt = KeyboardGatt {
-            state: server_state.clone(),
-            return_sender: return_sender.clone(),
-            boot_input,
-            report_input,
-            subscriptions
-        };
+        let (boot_input_handle, boot_input_control) = hid::notify_channel();
+        let (report_input_handle, report_input_control) = hid::notify_channel();
+        let characteristics = keyboard_characteristics(server_state.clone(), return_sender.clone(), boot_input_handle, report_input_handle);
 
         let handle = tokio::spawn(keyboard_server(keyboard_receiver, adapter, server_state.clone(), boot_input_control, report_input_control).inspect(|error| {
             warn!("{}", error.as_ref().unwrap_err())
@@ -88,13 +82,13 @@ impl Keyboard {
             returns_sender: return_sender,
             state: Arc::downgrade(&server_state),
             handle,
-            gatt
+            characteristics: std::sync::Mutex::new(Some(characteristics))
         }
     }
 
-    // What the shared HID service needs to serve the keyboard
-    pub(super) fn gatt(&self) -> KeyboardGatt {
-        self.gatt.clone()
+    // Hands the keyboard's GATT characteristics to the shared HID service, can only be taken once
+    pub(super) fn take_characteristics(&self) -> Vec<Characteristic> {
+        self.characteristics.lock().unwrap().take().unwrap_or_default()
     }
 
 
@@ -210,22 +204,6 @@ const DEFAULT_STATE: KeyboardState = KeyboardState {
     protocol: Protocol::Report
 };
 
-
-// Makes the keyboard's characteristics of the shared HID service, fresh ones each time: bluetooth::service registers
-// the service again when a host has to be made to subscribe again, and BlueZ keeps the characteristics it's given.
-#[derive(Clone)]
-pub(super) struct KeyboardGatt {
-    state: Arc<RwLock<DeviceMap<KeyboardState, KeyboardReturnEvent>>>,
-    return_sender: broadcast::Sender<KeyboardReturnEvent>,
-    boot_input: NotifySource,
-    report_input: NotifySource,
-    pub(super) subscriptions: Subscriptions
-}
-impl KeyboardGatt {
-    pub(super) fn characteristics(&self) -> Vec<Characteristic> {
-        keyboard_characteristics(self.state.clone(), self.return_sender.clone(), self.boot_input.notify_fun(), self.report_input.notify_fun())
-    }
-}
 
 // Keyboard specific characteristics of the HID service. The shared ones(protocol mode, HID information,
 // control point and report map) are created by bluetooth::service, since there can only be one of each per service.
